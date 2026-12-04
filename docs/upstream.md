@@ -162,6 +162,7 @@ does, on a branch `odx/<kind>/<key>` made from the bot's base branch
 | `follow` | takes the index update (`odx:repin`) |
 | `mute` | records the mute in `.odx/mutes.toml` (`odx:mute`); with a verdict repository it goes there directly, without a pull request |
 | `promote` | the promotion of a drift entry's addon, into the next environment's branch (`odx:promote`) |
+| `port` | the forward-port or backport, made upstream (see below) |
 
 Each pull request carries `odx:bot`, its kind's label and `[tool.odx.bot]
 labels`, and starts with a marker `<!-- odx:pr kind=… key=… entry=… -->`.
@@ -171,8 +172,23 @@ never duplicated. A box that cannot be acted on stays ticked for the next
 run. `--max-prs` (default `[tool.odx.bot] max_prs_per_run`, else 10) bounds
 the pull requests a run opens; the rest wait for the next run. Mutes from
 the dashboard expire after `[tool.odx.bot] mute_expiry` (default 180 days).
-Porting upstream is never done by the bot: the dashboard shows the
-`odx dashboard act … --port --open-pr` command instead of a box.
+
+A ticked `port` box is ported as `odx dashboard act … --port` does, in the
+clone under the cache (replacing what an earlier port left there), and
+pushed with the token odx uses for the upstream's host:
+
+- where the token may push (a private repository of the project's own),
+  the branch goes there and a draft pull request is opened;
+- elsewhere (an OCA repository) the branch goes to the token's fork, found
+  or created, and the dashboard links the page to open the pull request
+  from; with `[tool.odx.bot] port_upstream_pr = true` the bot opens it
+  upstream as a draft itself.
+
+The draft lists what odoo-lint leaves to fix by hand. A port that does not
+apply cleanly is aborted and left to a person, with the command to run. The
+dashboard keeps what became of the box while the entry lasts (a hidden
+`<!-- odx:ported … -->` marker on its line); delete the line to ask again.
+A port counts against `--max-prs` when it opens a pull request.
 
 `odx bot run` first checks out what odx.lock pins (`odx aggregate
 --locked`) and verifies it (`odx verify`); a checkout that fails proposes
@@ -202,7 +218,8 @@ once. What `--max-prs` defers is listed on the dashboard.
 The bot refuses to run on a public repository, since the dashboard names
 the addons and pull requests a project uses, unless `[tool.odx.bot]
 allow_public = true`. It only writes to the project repository (and the
-verdict repository); upstream repositories are only read. On GitHub
+verdict repository); upstream repositories are only read, except for the
+ports a person asks for. On GitHub
 Actions and Forgejo Actions the issue links the workflow run.
 
 ### Running the bot nightly

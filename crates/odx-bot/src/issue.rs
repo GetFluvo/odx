@@ -80,21 +80,22 @@ pub fn body(page: &Page<'_>, old: Option<&str>) -> String {
             .unwrap_or_default(),
     );
     out.push_str(
-        "Tick a box to ask the bot for a pull request (or a mute) on the next run. \
-         Changes upstream need a human review there; nothing here comments on \
-         upstream repositories.\n",
+        "Tick a box to ask the bot to act on the next run. A port becomes a draft \
+         pull request where the bot may push, else a branch of its fork; changes \
+         upstream need a human review there.\n",
     );
     if page.partial {
         out.push_str(
             "\n> [!NOTE]\n> This run stopped early (rate limit); the rest follows on the next run.\n",
         );
     }
+    let before = old.map(|old| {
+        old.split_once(NOTES)
+            .map_or(old, |(generated, _)| generated)
+    });
     let line = |entry: &odx_dashboard::Entry, action: Action| {
         if action == Action::Port {
-            return ActionLine::Note(format!(
-                "port upstream with `odx dashboard act {} --port --open-pr`",
-                entry.id
-            ));
+            return port_line(page, before, &entry.id);
         }
         let open = Marker::of_entry(action, &entry.id).and_then(|marker| {
             match earlier(page.pulls, &marker) {
@@ -159,6 +160,45 @@ pub fn body(page: &Page<'_>, old: Option<&str>) -> String {
     out
 }
 
+/// The hidden marker on the line of a port the bot made, which later runs
+/// keep while the entry lasts.
+#[must_use]
+pub fn ported(id: &str) -> String {
+    format!("<!-- odx:ported {id} -->")
+}
+
+/// The port line of entry `id`: what this run or an earlier one made of
+/// the box (from `before`, the generated part of the old body), else the
+/// box itself.
+fn port_line(page: &Page<'_>, before: Option<&str>, id: &str) -> ActionLine {
+    let marker = ported(id);
+    let done = page
+        .recorded
+        .iter()
+        .find(|(entry, action, _)| entry == id && *action == Action::Port)
+        .map(|(_, _, text)| text.clone())
+        .or_else(|| {
+            before?.lines().find_map(|line| {
+                line.trim_start()
+                    .strip_prefix("- port: ")?
+                    .strip_suffix(&marker)
+                    .map(|text| text.trim_end().to_owned())
+            })
+        });
+    if let Some(text) = done {
+        return ActionLine::Note(format!("{text} {marker}"));
+    }
+    if page
+        .pending
+        .iter()
+        .any(|(entry, action)| entry == id && *action == Action::Port)
+    {
+        ActionLine::Ticked
+    } else {
+        ActionLine::Checkbox
+    }
+}
+
 /// Whether two bodies differ in more than the time of the run.
 #[must_use]
 pub fn same(a: &str, b: &str) -> bool {
@@ -179,13 +219,13 @@ pub struct Request {
     pub id: String,
     /// What was asked.
     pub action: Action,
-    /// The marker of the pull request that does it.
-    pub marker: Marker,
+    /// The marker of the pull request in the project that does it; none
+    /// for a port, which goes to the upstream repository.
+    pub marker: Option<Marker>,
 }
 
-/// The boxes ticked in `body` that `dashboard` still offers, except
-/// porting upstream, which the bot never does. Text below the notes
-/// marker is a person's and is not read.
+/// The boxes ticked in `body` that `dashboard` still offers. Text below
+/// the notes marker is a person's and is not read.
 #[must_use]
 pub fn requests(body: &str, dashboard: &Dashboard) -> Vec<Request> {
     let generated = body
@@ -198,8 +238,10 @@ pub fn requests(body: &str, dashboard: &Dashboard) -> Vec<Request> {
                 .entry(id)
                 .is_some_and(|entry| entry.actions.contains(action))
         })
-        .filter_map(|(id, action)| {
-            Marker::of_entry(action, &id).map(|marker| Request { id, action, marker })
+        .map(|(id, action)| Request {
+            marker: Marker::of_entry(action, &id),
+            id,
+            action,
         })
         .collect();
     found.dedup();
@@ -293,28 +335,67 @@ mod tests {
             "<!-- odx:dashboard series=17.0 -->\n\
              # odx upstream dashboard (17.0)\n\n\
              Last run: 2026-10-12 02:10 UTC ([workflow run](https://x/run/1)).\n\n\
-             Tick a box to ask the bot for a pull request (or a mute) on the next run. \
-             Changes upstream need a human review there; nothing here comments on \
-             upstream repositories.\n\
+             Tick a box to ask the bot to act on the next run. A port becomes a draft \
+             pull request where the bot may push, else a branch of its fork; changes \
+             upstream need a human review there.\n\
              \n## New upstream pull requests (1)\n\n\
              - `new:OCA/pos#789` open, CI green: Fix rounding\n  \
              - [ ] include <!-- odx:include new:OCA/pos#789 -->\n  \
              - [ ] mute <!-- odx:mute new:OCA/pos#789 -->\n\
              \n## Forward-port suggestions (1)\n\n\
              - `fwd:pos.pos_x->17.0` from 16.0: totals\n  \
-             - port: port upstream with `odx dashboard act fwd:pos.pos_x->17.0 --port --open-pr`\n  \
+             - [ ] port <!-- odx:port fwd:pos.pos_x->17.0 -->\n  \
              - [ ] include <!-- odx:include fwd:pos.pos_x->17.0 -->\n\
              \n<!-- odx:notes -->\nNotes below this line are kept between runs.\n"
         );
         assert_eq!(requests(&text, &model), []);
-        // Porting upstream is never asked of the bot.
+        // A port has no pull request in the project.
         assert_eq!(
-            requests(
-                &text.replace("- port:", "- [x] <!-- odx:port fwd:pos.pos_x->17.0 -->"),
-                &model
-            ),
-            []
+            requests(&text.replace("[ ] port", "[x] port"), &model),
+            [Request {
+                id: "fwd:pos.pos_x->17.0".to_owned(),
+                action: Action::Port,
+                marker: None,
+            }]
         );
+    }
+
+    #[test]
+    fn keeps_what_became_of_a_port() {
+        let model = dashboard();
+        let id = "fwd:pos.pos_x->17.0";
+        let pending = [(id.to_owned(), Action::Port)];
+        let ticked = body(
+            &Page {
+                pending: &pending,
+                ..page(&model, &[])
+            },
+            None,
+        );
+        assert!(ticked.contains("  - [x] port <!-- odx:port fwd:pos.pos_x->17.0 -->\n"));
+        let recorded = [(
+            id.to_owned(),
+            Action::Port,
+            "draft [#4](https://u/4)".to_owned(),
+        )];
+        let done = body(
+            &Page {
+                recorded: &recorded,
+                ..page(&model, &[])
+            },
+            Some(&ticked),
+        );
+        let line = "  - port: draft [#4](https://u/4) <!-- odx:ported fwd:pos.pos_x->17.0 -->\n";
+        assert!(done.contains(line), "{done}");
+        // Later runs keep it; a line in the notes is not read.
+        let later = body(&page(&model, &[]), Some(&done));
+        assert!(later.contains(line), "{later}");
+        assert_eq!(requests(&later, &model), []);
+        let noted = later
+            .replacen(line, "", 1)
+            .replace(NOTES, &format!("{NOTES}\n{line}"));
+        let again = body(&page(&model, &[]), Some(&noted));
+        assert!(again.contains("  - [ ] port <!-- odx:port fwd:pos.pos_x->17.0 -->\n"));
     }
 
     fn asked(body: &str, dashboard: &Dashboard) -> Vec<(String, Action)> {
@@ -322,7 +403,7 @@ mod tests {
             .into_iter()
             .map(|request| {
                 assert_eq!(
-                    Some(request.marker),
+                    request.marker,
                     Marker::of_entry(request.action, &request.id)
                 );
                 (request.id, request.action)
@@ -417,6 +498,7 @@ mod tests {
             [
                 ("new:OCA/pos#789".to_owned(), Action::Include),
                 ("new:OCA/pos#789".to_owned(), Action::Mute),
+                ("fwd:pos.pos_x->17.0".to_owned(), Action::Port),
                 ("fwd:pos.pos_x->17.0".to_owned(), Action::Include),
             ]
         );

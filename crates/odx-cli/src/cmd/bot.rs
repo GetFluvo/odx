@@ -29,7 +29,8 @@ use serde_json::Value;
 use super::Report;
 use super::aggregate::{Prepared, prepare, run_aggregate, run_lock, vault_heads};
 use super::checkout::git;
-use super::dashboard::{Specs, build, run_act};
+use super::dashboard::{Specs, build, run_act, suggestion_of};
+use super::port::{BotPort, bot_port};
 use super::promote_apply::{commit, failed, worktree};
 use super::propose::forge_repo;
 use super::verify::run_verify;
@@ -905,13 +906,67 @@ impl Job<'_> {
         pulls: &[Issue],
         budget: &mut usize,
     ) -> Outcome {
-        self.propose(&request.marker, pulls, budget, || {
+        let Some(marker) = &request.marker else {
+            return self.port(dashboard, &request.id, budget);
+        };
+        self.propose(marker, pulls, budget, || {
             if request.action == Action::Promote {
-                self.promotion(dashboard, request, issue)
+                self.promotion(dashboard, request, marker, issue)
             } else {
-                self.change(dashboard, request, issue)
+                self.change(dashboard, request, marker, issue)
             }
         })
+    }
+
+    /// A port of the forward-port or backport entry `id` (within
+    /// `budget`), as the dashboard keeps it: its draft pull request, its
+    /// branch on the fork, or that it does not apply cleanly.
+    fn port(&self, dashboard: &Dashboard, id: &str, budget: &mut usize) -> Outcome {
+        if *budget == 0 {
+            return Outcome::Deferred;
+        }
+        let from_fork = self
+            .prepared
+            .project
+            .config
+            .bot
+            .as_ref()
+            .and_then(|bot| bot.port_upstream_pr)
+            .unwrap_or(false);
+        // Requests are for entries of the dashboard.
+        let ported = dashboard
+            .entry(id)
+            .ok_or_else(Report::default)
+            .and_then(|entry| suggestion_of(dashboard, entry, self.global, self.ctx, self.prepared))
+            .and_then(|(found, group)| {
+                bot_port(self.ctx, self.prepared, &found, &group, from_fork)
+            });
+        let left = |n: usize| {
+            if n == 0 {
+                String::new()
+            } else {
+                format!("; odoo-lint leaves {n} to fix by hand")
+            }
+        };
+        match ported {
+            Ok(BotPort::Opened(pushed, n)) => {
+                *budget = budget.saturating_sub(1);
+                Outcome::Recorded(format!(
+                    "draft [#{}]({}){}",
+                    pushed.opened.number,
+                    pushed.opened.url,
+                    left(n)
+                ))
+            }
+            Ok(BotPort::Pushed(to, compare, n)) => Outcome::Recorded(format!(
+                "pushed to {to}: [open the pull request]({compare}){}",
+                left(n)
+            )),
+            Ok(BotPort::Conflicts) => Outcome::Recorded(format!(
+                "does not apply cleanly: port it by hand with `odx dashboard act {id} --port --open-pr`"
+            )),
+            Err(report) => Outcome::Failed(report.error.unwrap_or_default()),
+        }
     }
 
     /// What `write` wrote, proposed as the pull request of `marker`: its
@@ -940,10 +995,10 @@ impl Job<'_> {
     }
 
     /// The description of a box's pull request.
-    fn body(request: &Request, issue: &Issue, details: &str) -> String {
+    fn body(request: &Request, marker: &Marker, issue: &Issue, details: &str) -> String {
         format!(
             "{}\nAsked for on the dashboard (#{}): `{} {}`.\n\n```\n{details}```\n\nOpened by `odx bot`; to ask anew after closing it, tick the box again.\n",
-            request.marker.render(),
+            marker.render(),
             issue.number,
             request.action.name(),
             request.id,
@@ -992,9 +1047,10 @@ impl Job<'_> {
         &self,
         dashboard: &Dashboard,
         request: &Request,
+        marker: &Marker,
         issue: &Issue,
     ) -> Result<Written, Report> {
-        let Request { id, action, marker } = request;
+        let Request { id, action, .. } = request;
         let branch = marker.branch();
         self.in_worktree(&branch, &marker.key, |local, wt| {
             let verb = if *action == Action::Mute {
@@ -1033,7 +1089,7 @@ impl Job<'_> {
             });
             locked.and_then(|done| {
                 let title = title(*action, id, dashboard);
-                let body = Self::body(request, issue, &done.out);
+                let body = Self::body(request, marker, issue, &done.out);
                 // Nothing staged: the change lives outside the project (a
                 // mute in the verdict repository). A failing commit is an
                 // error, so the box stays asked for.
@@ -1113,6 +1169,7 @@ impl Job<'_> {
         &self,
         dashboard: &Dashboard,
         request: &Request,
+        marker: &Marker,
         issue: &Issue,
     ) -> Result<Written, Report> {
         // `drift:<from>-><to>:<kind>/<name>`, as the dashboard writes it.
@@ -1128,12 +1185,10 @@ impl Job<'_> {
             modules: modules.clone(),
             ..promote_args(from, to, self.remote)
         };
-        self.promote(&args, &request.marker.branch(), |base, items| {
-            Written::Branch {
-                base,
-                title: format!("chore: promote {} from {from} to {to}", modules.join(", ")),
-                body: Self::body(request, issue, items),
-            }
+        self.promote(&args, &marker.branch(), |base, items| Written::Branch {
+            base,
+            title: format!("chore: promote {} from {from} to {to}", modules.join(", ")),
+            body: Self::body(request, marker, issue, items),
         })
     }
 
