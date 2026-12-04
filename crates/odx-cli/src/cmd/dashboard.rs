@@ -11,7 +11,7 @@ use odx_dashboard::{Action, Dashboard, Entry, Section, SectionKind, markdown, ta
 use odx_forge::{CachedHttp, ForgeClient, PrState, RepoUrl, ReqwestHttp};
 use odx_index::series_key;
 use odx_index::sources::distribution;
-use odx_port::analysis::Class;
+use odx_port::analysis::{Class, Group};
 use odx_verdicts::Standing;
 
 use odx_config::environments::Model;
@@ -23,7 +23,7 @@ use super::aggregate::{Prepared, prepare};
 use super::checkout::{self, environment};
 use super::env_diff::units;
 use super::status::{Row, rows};
-use super::suggest::{Judged, collect, judge, repository_name};
+use super::suggest::{Found, Judged, collect, judge, repository_name};
 use super::upgrade::{Kind, addons};
 use super::wanted::State;
 use crate::Context;
@@ -759,11 +759,25 @@ fn act_port(
     act: &DashboardActArgs,
     dashboard: &Dashboard,
     entry: &Entry,
-    reference: &str,
     global: &GlobalArgs,
     ctx: &Context<'_>,
     prepared: &Prepared,
 ) -> Result<Report, Report> {
+    suggestion_of(dashboard, entry, global, ctx, prepared).map(|(found, group)| {
+        super::port::port_suggestion(ctx, global, prepared, &found, &group, act.open_pr)
+    })
+}
+
+/// The suggestion behind a forward-port or backport entry, found again.
+pub(crate) fn suggestion_of(
+    dashboard: &Dashboard,
+    entry: &Entry,
+    global: &GlobalArgs,
+    ctx: &Context<'_>,
+    prepared: &Prepared,
+) -> Result<(Found, Group), Report> {
+    let rest = entry.id.split_once(':').map_or("", |(_, rest)| rest);
+    let reference = rest.split_once("->").map_or(rest, |(change, _)| change);
     let source = entry.state.strip_prefix("from ").unwrap_or_default();
     let suggest = SuggestArgs {
         env: None,
@@ -775,11 +789,7 @@ fn act_port(
     };
     let mut warnings = Vec::new();
     // The dashboard was just built from the same suggestions.
-    super::verdict::suggestion(&suggest, reference, global, ctx, prepared, &mut warnings).map(
-        |(found, group)| {
-            super::port::port_suggestion(ctx, global, prepared, &found, &group, act.open_pr)
-        },
-    )
+    super::verdict::suggestion(&suggest, reference, global, ctx, prepared, &mut warnings)
 }
 
 /// `odx dashboard act <id> --promote`: the promotion of the entry's addon
@@ -879,7 +889,7 @@ pub(crate) fn run_act(
         add_as,
     } = specs.get(&act.id).cloned().unwrap_or_default();
     match action {
-        Action::Port => act_port(act, dashboard, entry, reference, global, ctx, prepared),
+        Action::Port => act_port(act, dashboard, entry, global, ctx, prepared),
         Action::Mute if act.id.starts_with("glue:") => {
             super::glue::ignore(prepared, rest, act.reason.as_deref())
         }
