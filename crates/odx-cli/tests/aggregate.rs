@@ -677,7 +677,7 @@ fn moved_heads_stay_pinned_until_updated() {
         (Exit::Success, "up to date pos in vendor/pos (locked)\n")
     );
     assert_eq!(run(&project, &["lock", "--check"]).0, Exit::Success);
-    let (exit, out, _) = run(&project, &["lock", "--update"]);
+    let (exit, out, _) = run(&project, &["lock", "--update", "pos"]);
     assert_eq!(exit, Exit::Success);
     assert!(
         redact(&out).contains("updated pos #1: <sha> -> <sha> (changed)"),

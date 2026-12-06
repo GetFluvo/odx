@@ -946,7 +946,7 @@ pub(crate) fn run_act(
                 repo: None,
                 migrate: false,
                 check: false,
-                update: false,
+                update: None,
                 follow: Vec::new(),
                 bundle: None,
                 no_uv: false,
