@@ -95,8 +95,8 @@ would copy offers `promote`. `--section` shows only the sections named;
 | `pinned` | pull requests the project merges, and packages from pull requests, with their state upstream (`odx status`) | `drop` |
 | `droppable` | those merged upstream | `drop` |
 | `new-upstream` | open pull requests on the project's series in the repositories it aggregates whose title names an addon it uses from them | `include` |
-| `forward-port` | changes from lower series (`odx suggest`) | `port`, `mute` |
-| `backport` | changes from higher series | `port`, `mute` |
+| `forward-port` | changes from lower series (`odx suggest`), each with whether it applies cleanly | `port`, `mute` |
+| `backport` | changes from higher series, the same | `port`, `mute` |
 | `auto-update` | index releases the auto-update policy would take, or leaves for review | `follow` |
 | `glue` | glue addons Odoo would install with what the project has, that it does not have (`odx glue`) | `include`, `mute` |
 | `wanted` | wanted addons that are on their series or being migrated (`odx wanted`) | `include` |

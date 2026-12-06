@@ -271,8 +271,8 @@ fn sections_and_renderers() {
         "Dashboard for 17.0\n",
         "Pinned pull requests (1)\n  pr:OCA/pos#1  open, head same  pos #1 - [17.0][FIX] pos_x: e  drop\n",
         "New upstream pull requests (1)\n  new:OCA/pos#5  open  [17.0][IMP] pos_x: new  include\n",
-        "Forward-port suggestions (1)\n  fwd:OCA/pos#2->17.0  from 16.0  pos_x: [FIX] pos_x: b  port,mute\n",
-        "Backport candidates (1)\n  bwd:OCA/pos#9->17.0  from 18.0  pos_x: [IMP] pos_x: d  port,mute\n",
+        "Forward-port suggestions (1)\n  fwd:OCA/pos#2->17.0  from 16.0  pos_x: [FIX] pos_x: b  port,mute\n    applies cleanly on 17.0\n",
+        "Backport candidates (1)\n  bwd:OCA/pos#9->17.0  from 18.0  pos_x: [IMP] pos_x: d  port,mute\n    applies cleanly on 17.0\n",
         "Index updates (2)\n  pkg:odoo-addon-web-z@17.0.1.0.1  safe    odoo-addon-web-z 17.0.1.0.0 -> 17.0.1.0.1  follow\n",
         "Suppressed (1)\n  fwd:OCA/pos#3->17.0  from 16.0  pos_x: [IMP] pos_x: c\n    blacklisted upstream: not on 17.0\n",
     ] {
@@ -369,6 +369,11 @@ fn ports_that_conflict() {
     // 17.0 changes the same file meanwhile: the cherry-pick stops.
     git(&setup.up, &["checkout", "--quiet", "17.0"]);
     change(&setup.up, &[("pos_x/b.py", "other\n")], "[IMP] pos_x: b");
+    let (_, out, _) = setup.odx(&["dashboard", "--fresh", "--section", "forward-port"]);
+    assert!(
+        out.contains("port,mute\n    conflicts on 17.0: a port needs a person\n"),
+        "{out}"
+    );
     let port = ["dashboard", "act", "fwd:OCA/pos#2->17.0", "--port"];
     let (code, _, err) = setup.odx(&port);
     assert_eq!(code, 1);

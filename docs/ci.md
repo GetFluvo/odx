@@ -89,6 +89,7 @@ What the bot does is described in
 on:
   schedule: [{ cron: "10 2 * * *" }]
   issues: { types: [edited] }
+  repository_dispatch: { types: [odx-upstream-merged] }
   workflow_dispatch:
 permissions:
   contents: read
@@ -141,4 +142,28 @@ when it is missing, and pushes there over HTTPS with git's credentials,
 such as `gh auth setup-git`), or to the private repository the port is
 for; with `port_upstream_pr`, also allowed to open pull requests upstream.
 Without it a ticked port fails and stays ticked.
+
+A fix merged in a repository the project aggregates and that you control
+(a private addon repository, say) need not wait for the night: a workflow
+there tells the project's bot, which then runs at once (GitHub only;
+Forgejo has no repository dispatch, so the nightly run picks it up). The
+dashboard of every higher series the project has shows the fix under
+forward-port suggestions, with whether it applies cleanly. Nothing is
+posted upstream.
+
+```yaml
+# .github/workflows/odx-notify.yml, in the aggregated repository
+on:
+  pull_request: { types: [closed] }
+permissions: {}
+jobs:
+  notify:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh api repos/acme/project/dispatches -f event_type=odx-upstream-merged
+        env:
+          # A token that may dispatch on the project repository (contents: write).
+          GH_TOKEN: ${{ secrets.ODX_DISPATCH_TOKEN }}
+```
 
