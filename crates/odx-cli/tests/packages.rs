@@ -190,7 +190,16 @@ fn packages_and_the_core_are_locked() {
     let moved = project.push_pr("pr2");
     let (_, out, _) = project.run(&["lock"]);
     assert_eq!(out, "");
-    let (_, out, _) = project.run(&["lock", "--update"]);
+    // Only what --update names moves.
+    let (exit, _, err) = project.run(&["lock", "--update", "odoo,nope"]);
+    assert_eq!(exit, Exit::Usage);
+    assert!(
+        err.contains("--update nope: no repository or package of that name"),
+        "{err}"
+    );
+    let (exit, out, err) = project.run(&["lock", "--update", "odoo"]);
+    assert_eq!((exit, out.as_str()), (Exit::Success, ""), "{err}");
+    let (_, out, _) = project.run(&["lock", "--update", "Odoo_Addon.pos-x"]);
     assert!(out.contains("updated odoo-addon-pos_x package"), "{out}");
     assert!(project.read("odx.lock").contains(&moved));
 }

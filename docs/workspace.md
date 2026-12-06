@@ -242,6 +242,7 @@ built pos in vendor/pos: 1 merged, 1 skipped: #456 conflicts in views.xml (1a2b3
 ```console
 $ odx lock                    # lock what odx.lock does not pin yet
 $ odx lock --update           # resolve every branch and pull request again
+$ odx lock --update pos,odoo  # resolve only these repositories, packages or the core
 $ odx lock --check            # exit 1 when odx.lock is not up to date
 $ odx aggregate --locked      # build exactly odx.lock; never resolve anything
 $ odx aggregate --update      # resolve again, build, and update odx.lock
@@ -265,7 +266,9 @@ configuration changed (a different base, merges added, removed or reordered,
 or a merge that was skipped and may no longer be) is locked again. With
 `--update` the latest heads are taken and the changes are reported: a pull
 request whose new head carries the same change is **rebased (same patch)**,
-one with different changes is **changed**.
+one with different changes is **changed**. `--update` with names (a
+repository, a package such as `odoo-addon-pos_x`, or `odoo` for the core;
+comma-separated or repeated) resolves only those and keeps every other pin.
 
 ```text
 resolved pos: 2 merged (1a2b3c4d5e6f)

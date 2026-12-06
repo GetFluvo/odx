@@ -248,9 +248,9 @@ pub struct LockArgs {
     /// Fail if odx.lock would change.
     #[arg(long, conflicts_with = "update")]
     pub check: bool,
-    /// Re-resolve every entry instead of keeping existing pins.
-    #[arg(long)]
-    pub update: bool,
+    /// Re-resolve instead of keeping existing pins: every entry, or only the named repositories, packages or `odoo`.
+    #[arg(long, value_name = "NAME", num_args = 0.., value_delimiter = ',')]
+    pub update: Option<Vec<String>>,
     /// Adopt this pull request's new head even when its CI is not green (`<repo>#<pr>`).
     #[arg(long, value_name = "REPO#PR")]
     pub follow: Vec<String>,
@@ -266,6 +266,20 @@ pub struct LockArgs {
     /// Apply the configured lock auto-update policy to PyPI packages.
     #[arg(long)]
     pub auto_update: bool,
+}
+
+impl LockArgs {
+    /// Whether `--update` re-resolves `name`, a repository, a package or `odoo`.
+    #[must_use]
+    pub fn updates(&self, name: &str) -> bool {
+        self.update.as_ref().is_some_and(|names| {
+            names.is_empty()
+                || names.iter().any(|wanted| {
+                    odx_config::deps::normalize_name(wanted)
+                        == odx_config::deps::normalize_name(name)
+                })
+        })
+    }
 }
 
 /// Arguments of `odx vendor`.

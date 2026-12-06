@@ -1488,7 +1488,7 @@ impl Job<'_> {
     /// `[tool.odx.bot].vault_heads`.
     fn repin(&self, before: &Prepared, local: &Context<'_>, wt: &Path) -> Result<String, Report> {
         let update = LockArgs {
-            update: true,
+            update: Some(Vec::new()),
             ..lock_args()
         };
         let config = &self.prepared.project.config;
@@ -1697,7 +1697,7 @@ fn lock_args() -> LockArgs {
         repo: None,
         migrate: false,
         check: false,
-        update: false,
+        update: None,
         follow: Vec::new(),
         bundle: None,
         no_uv: false,

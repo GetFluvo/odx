@@ -16,8 +16,8 @@ Options:
       --check
           Fail if odx.lock would change
 
-      --update
-          Re-resolve every entry instead of keeping existing pins
+      --update [<NAME>...]
+          Re-resolve instead of keeping existing pins: every entry, or only the named repositories, packages or `odoo`
 
       --follow <REPO#PR>
           Adopt this pull request's new head even when its CI is not green (`<repo>#<pr>`)

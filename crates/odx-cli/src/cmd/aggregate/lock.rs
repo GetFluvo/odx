@@ -62,10 +62,9 @@ pub(super) fn lock(
         args.repo.as_deref(),
     )
     .map_err(|e| Report::error(Exit::Usage, e.to_string()))?;
-    if !args.update {
-        for repo in &mut planned {
-            pin(repo, prepared.locked());
-        }
+    unknown_updates(args, &prepared, &planned)?;
+    for repo in planned.iter_mut().filter(|repo| !args.updates(&repo.name)) {
+        pin(repo, prepared.locked());
     }
     // Pinned repositories keep their entries; the others are built in
     // scratch working trees inside the cache, never in the project.
@@ -73,7 +72,7 @@ pub(super) fn lock(
     in_scratch_dirs(&prepared.cache, &mut planned);
     let (merger, options) = merger_and_options(&prepared.project.config, ctx, false, true)?;
     let mut warnings = prepared.project.warnings.clone();
-    let kept = if args.update && prepared.lock.is_some() {
+    let kept = if args.update.is_some() && prepared.lock.is_some() {
         // Resolve the heads first: the guard rail decides which to adopt.
         let resolved = build(&prepared, &planned, &options, None, true, None);
         let fetched: Vec<(&str, &[Fetched])> = resolved
@@ -110,7 +109,7 @@ pub(super) fn lock(
     let packages = if args.repo.is_none() {
         Some(lock_packages(
             &prepared,
-            args.update,
+            &|name| args.updates(name),
             &mut lock,
             &mut summary,
             &mut warnings,
@@ -152,6 +151,46 @@ pub(super) fn lock(
         warnings.extend(super::super::glue::hint(&prepared));
     }
     Ok(summary.report(global.json, false, warnings))
+}
+
+/// The names given to `--update` that are no repository, package or `odoo`
+/// of the project.
+fn unknown_updates(
+    args: &LockArgs,
+    prepared: &Prepared,
+    planned: &[Planned],
+) -> Result<(), Report> {
+    let edit = PyprojectEdit::parse(&prepared.project.text).unwrap_or_default();
+    let (specs, _) = package_specs(
+        edit.document(),
+        &prepared.project.config,
+        &prepared.lock_or_default().packages,
+    );
+    let known = |wanted: &&String| {
+        let key = normalize_name(wanted);
+        let same = |name: &str| normalize_name(name) == key;
+        same("odoo")
+            || planned.iter().any(|repo| same(&repo.name))
+            || specs.iter().any(|spec| same(&spec.dist))
+    };
+    let unknown: Vec<&str> = args
+        .update
+        .iter()
+        .flatten()
+        .filter(|wanted| !known(wanted))
+        .map(String::as_str)
+        .collect();
+    if unknown.is_empty() {
+        Ok(())
+    } else {
+        Err(Report::error(
+            Exit::Usage,
+            format!(
+                "--update {}: no repository or package of that name",
+                unknown.join(", ")
+            ),
+        ))
+    }
 }
 
 /// `odx lock --migrate`: rewrite `odx.lock` in the current format.
@@ -281,11 +320,11 @@ fn pinned_by_uv_lock(
 }
 
 /// Resolve the project's git packages (pinned by `odx.lock` unless
-/// `update`) and its Odoo core source into `lock`; returns the packages and
-/// the parsed `pyproject.toml` for rewriting.
+/// `updates` names them) and its Odoo core source (`odoo`) into `lock`;
+/// returns the packages and the parsed `pyproject.toml` for rewriting.
 pub(super) fn lock_packages(
     prepared: &Prepared,
-    update: bool,
+    updates: &dyn Fn(&str) -> bool,
     lock: &mut Lockfile,
     summary: &mut Summary,
     warnings: &mut Vec<odx_config::Problem>,
@@ -297,15 +336,12 @@ pub(super) fn lock_packages(
     let (specs, problems) = package_specs(doc, &prepared.project.config, &previous.packages);
     // Until `--update`, a package keeps its commit: the one odx.lock pins,
     // else the one uv.lock resolved, so odx and uv agree on what is installed.
-    let seeded = if update {
-        BTreeMap::new()
-    } else {
-        let uv_lock = std::fs::read_to_string(prepared.project.root.join("uv.lock"))
-            .ok()
-            .and_then(|text| UvLock::parse(&text).ok())
-            .unwrap_or_default();
-        pinned_by_uv_lock(&specs, &previous.packages, &uv_lock)
-    };
+    let uv_lock = std::fs::read_to_string(prepared.project.root.join("uv.lock"))
+        .ok()
+        .and_then(|text| UvLock::parse(&text).ok())
+        .unwrap_or_default();
+    let mut seeded = pinned_by_uv_lock(&specs, &previous.packages, &uv_lock);
+    seeded.retain(|dist, _| !updates(dist));
     let pinned = &seeded;
     warnings.extend(problems);
     let vault = prepared
@@ -350,7 +386,7 @@ pub(super) fn lock_packages(
         .failures
         .extend(missing.iter().map(|dist| format!("{dist}: not resolved")));
     lock.packages = entries;
-    lock.odoo = odoo_pin(doc, &previous, update, prepared.offline)
+    lock.odoo = odoo_pin(doc, &previous, updates("odoo"), prepared.offline)
         .map_err(|e| Report::error(Exit::Failure, e))?;
     Ok((specs, edit))
 }
