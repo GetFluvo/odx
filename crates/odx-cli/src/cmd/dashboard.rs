@@ -225,6 +225,17 @@ fn suggestions(judged: &[Judged<'_>], target: &str) -> [Section; 3] {
             None => {}
         }
         let hidden = item.hidden();
+        // Whether it would apply is worth knowing before ticking `port`.
+        let applies = (!hidden && group.class == Class::Portable)
+            .then(|| item.found.applies(group))
+            .flatten();
+        notes.extend(applies.map(|clean| {
+            if clean {
+                format!("applies cleanly on {target}")
+            } else {
+                format!("conflicts on {target}: a port needs a person")
+            }
+        }));
         let entry = Entry {
             id,
             addon: Some(item.found.addon.clone()),
