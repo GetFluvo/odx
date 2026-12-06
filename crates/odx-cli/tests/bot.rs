@@ -395,10 +395,10 @@ impl Setup {
                 log.lock()
                     .unwrap()
                     .push(format!("{} {}", request.method, request.path));
+                let routes = routes.lock().unwrap();
                 routes
-                    .lock()
-                    .unwrap()
-                    .get(&request.path)
+                    .get(&format!("{} {}", request.method, request.path))
+                    .or_else(|| routes.get(&request.path))
                     .cloned()
                     .unwrap_or((404, String::new()))
             })
@@ -500,6 +500,10 @@ impl Setup {
                 format!("url.{}.insteadOf", file_url(&self.bare)),
                 self.remote(),
             ),
+            (
+                format!("url.{}.insteadOf", file_url(&self.root.join("fork.git"))),
+                format!("{}/me/pos.git", self.up_api),
+            ),
         ]
     }
 
@@ -518,8 +522,10 @@ impl Setup {
             .env("GITHUB_REPOSITORY", "acme/project")
             .env("GITHUB_RUN_ID", "7")
             .env_remove("CI")
-            .env("GIT_CONFIG_COUNT", "2");
-        for (at, (key, value)) in self.config().into_iter().enumerate() {
+            .env("ODX_ODL", self.root.join("odl"));
+        let config = self.config();
+        command.env("GIT_CONFIG_COUNT", config.len().to_string());
+        for (at, (key, value)) in config.into_iter().enumerate() {
             command
                 .env(format!("GIT_CONFIG_KEY_{at}"), key)
                 .env(format!("GIT_CONFIG_VALUE_{at}"), value);
@@ -628,7 +634,7 @@ fn the_dashboard_issue_and_pull_requests_on_github() {
     for line in [
         "  - [ ] include <!-- odx:include new:OCA/pos#5 -->\n",
         "  - [ ] mute <!-- odx:mute fwd:OCA/pos#2->17.0 -->\n",
-        "  - port: port upstream with `odx dashboard act fwd:OCA/pos#2->17.0 --port --open-pr`\n",
+        "  - [ ] port <!-- odx:port fwd:OCA/pos#2->17.0 -->\n",
         "  - [ ] promote <!-- odx:promote drift:test->prod:addon/my_addon -->\n",
     ] {
         assert!(body.contains(line), "{line}\n---\n{body}");
@@ -763,6 +769,154 @@ fn the_dashboard_issue_and_pull_requests_on_github() {
         upstream.iter().all(|line| line.starts_with("GET ")),
         "{upstream:?}"
     );
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one scenario, run after run")]
+fn ports_asked_for_on_the_dashboard() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let setup = Setup::new(false);
+    setup.run();
+    let id = "fwd:OCA/pos#2->17.0";
+    let branch = "17.0-port-pos_x-OCA-pos-2";
+    let up = setup.up_api.clone();
+    let fork = setup.root.join("fork.git");
+    git(
+        &setup.root,
+        &["init", "--quiet", "--bare", &fork.display().to_string()],
+    );
+    setup.route(
+        "GET /api/v3/repos/OCA/pos",
+        200,
+        r#"{"permissions":{"push":false}}"#,
+    );
+    setup.route("/api/v3/user", 200, r#"{"login":"me"}"#);
+    setup.route(
+        "/api/v3/repos/me/pos",
+        200,
+        &format!(r#"{{"html_url":"{up}/me/pos"}}"#),
+    );
+    setup.route(
+        "POST /api/v3/repos/OCA/pos/pulls",
+        201,
+        &format!(r#"{{"number":9,"html_url":"{up}/OCA/pos/pull/9"}}"#),
+    );
+    let ported = |text: &str| format!("  - port: {text} <!-- odx:ported {id} -->\n");
+    let ask_again = |line: &str| {
+        setup.edit(1, |body| {
+            assert!(body.contains(line), "{line}\n---\n{body}");
+            body.replace(line, &format!("  - [x] port <!-- odx:port {id} -->\n"))
+        });
+    };
+    let body = || setup.issue(1)["body"].as_str().unwrap().to_owned();
+    // Without room under --max-prs, it waits.
+    setup.tick(1, "port", id);
+    let (code, out, err) = setup.odx(&["bot", "run", "--apply", "--max-prs", "0"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains(&format!(
+            "17.0: port {id}: deferred to the next run (--max-prs)\n"
+        )),
+        "{out}"
+    );
+    // Where the token may not push, the branch goes to its fork; the pull
+    // request is left to a person.
+    let out = setup.run();
+    let pushed = format!(
+        "pushed to {up}/me/pos.git: [open the pull request]({up}/OCA/pos/compare/17.0...me:{branch}?expand=1)"
+    );
+    assert!(
+        out.contains(&format!("17.0: port {id}: {pushed}\n")),
+        "{out}"
+    );
+    assert!(body().contains(&ported(&pushed)), "{}", body());
+    assert_eq!(
+        git(&fork, &["log", "-1", "--format=%s", branch]),
+        "[FIX] pos_x: b"
+    );
+    let upstream = setup.upstream_log.lock().unwrap().clone();
+    assert!(
+        upstream.iter().all(|line| line.starts_with("GET ")),
+        "{upstream:?}"
+    );
+    // Later runs keep it, and do not port again.
+    assert_eq!(setup.run(), "17.0: dashboard issue #1 unchanged\n");
+    // Asked again with port_upstream_pr, the draft opens upstream, with what
+    // odoo-lint leaves to fix by hand.
+    let odl = setup.root.join("odl");
+    std::fs::write(
+        &odl,
+        "#!/bin/sh\ncase \"$*\" in\n  *--fix*) exit 0;;\n  *) echo '{\"modules\":[{\"violations\":[{\"file_path\":\"pos_x/b.py\",\"line\":1,\"code\":\"U1\",\"message\":\"m\"}]}]}';;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&odl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let pyproject = setup.project.join("pyproject.toml");
+    let config = std::fs::read_to_string(&pyproject).unwrap();
+    std::fs::write(
+        &pyproject,
+        config.replace(
+            "labels = [\"bot\"]\n",
+            "labels = [\"bot\"]\nport_upstream_pr = true\n",
+        ),
+    )
+    .unwrap();
+    ask_again(&ported(&pushed));
+    let draft = format!("draft [#9]({up}/OCA/pos/pull/9); odoo-lint leaves 1 to fix by hand");
+    let out = setup.run();
+    assert!(
+        out.contains(&format!("17.0: port {id}: {draft}\n")),
+        "{out}"
+    );
+    assert!(body().contains(&ported(&draft)), "{}", body());
+    let upstream = setup.upstream_log.lock().unwrap().clone();
+    assert!(
+        upstream.contains(&"POST /api/v3/repos/OCA/pos/pulls".to_owned()),
+        "{upstream:?}"
+    );
+    // Where the token may push (a private repository), the branch and its
+    // draft go there.
+    std::fs::write(&odl, "").unwrap();
+    std::fs::write(&pyproject, &config).unwrap();
+    setup.route(
+        "GET /api/v3/repos/OCA/pos",
+        200,
+        r#"{"permissions":{"push":true}}"#,
+    );
+    ask_again(&ported(&draft));
+    let opened = format!("draft [#9]({up}/OCA/pos/pull/9)");
+    let out = setup.run();
+    assert!(
+        out.contains(&format!("17.0: port {id}: {opened}\n")),
+        "{out}"
+    );
+    assert_eq!(
+        git(&setup.up, &["log", "-1", "--format=%s", branch]),
+        "[FIX] pos_x: b"
+    );
+    // A port that fails stays asked for.
+    setup.route("GET /api/v3/repos/OCA/pos", 500, "");
+    ask_again(&ported(&opened));
+    let out = setup.run();
+    assert!(out.contains(&format!("17.0: port {id}: failed: ")), "{out}");
+    assert!(
+        body().contains(&format!("  - [x] port <!-- odx:port {id} -->\n")),
+        "{}",
+        body()
+    );
+    // One that does not apply cleanly is aborted, and left to a person.
+    git(&setup.up, &["checkout", "--quiet", "17.0"]);
+    change(&setup.up, &[("pos_x/b.py", "other\n")], "[IMP] pos_x: b");
+    let out = setup.run();
+    let by_hand = format!(
+        "does not apply cleanly: port it by hand with `odx dashboard act {id} --port --open-pr`"
+    );
+    assert!(
+        out.contains(&format!("17.0: port {id}: {by_hand}\n")),
+        "{out}"
+    );
+    assert!(body().contains(&ported(&by_hand)), "{}", body());
+    let clone = setup.root.join("cache/ports/OCA-pos");
+    assert!(!clone.join(".git/CHERRY_PICK_HEAD").exists());
 }
 
 #[test]

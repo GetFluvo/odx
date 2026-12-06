@@ -290,6 +290,7 @@ The automation bot (`odx bot`).
 | `vault_heads` | boolean | Vault every observed tracked head. Default: off. |
 | `allow_public` | boolean | Run on a public project repository. Default: off. |
 | `notify` | list of strings | Forge users mentioned when a wanted addon's migration starts or lands. Default: none. |
+| `port_upstream_pr` | boolean | Open a draft pull request upstream for a port pushed to the bot's fork. Default: off. |
 
 ## `[tool.odx.dev]`
 

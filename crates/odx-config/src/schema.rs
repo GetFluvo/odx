@@ -742,6 +742,8 @@ pub struct Bot {
     pub allow_public: Option<bool>,
     /// Forge users mentioned when a wanted addon's migration starts or lands. Default: none.
     pub notify: Option<Vec<String>>,
+    /// Open a draft pull request upstream for a port pushed to the bot's fork. Default: off.
+    pub port_upstream_pr: Option<bool>,
 }
 
 /// A kind of bot pull request.

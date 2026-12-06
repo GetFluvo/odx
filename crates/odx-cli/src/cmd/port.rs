@@ -21,7 +21,8 @@ use serde::Serialize;
 
 use super::aggregate::Prepared;
 use super::propose::{
-    OpenedJson, Proposed, Pushed, default_remote, forge_repo, git, opened_text, propose,
+    OpenedJson, Proposed, Published, Pushed, default_remote, forge_repo, git, opened_text, propose,
+    publish,
 };
 use super::suggest::{Found, repository_name};
 use super::{Report, output_of};
@@ -374,17 +375,37 @@ fn pull_request(
 /// How long a port waits for another one in the same clone.
 const PORT_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// `odx dashboard act <id> --port`: the suggestion's commits ported in a
-/// clone of the target repository under the cache (sharing the cache's
-/// objects), on `<to>-port-<n>`, then its pull request with `open_pr`.
-pub(crate) fn port_suggestion(
+/// A port made in a clone under the cache, its lock held.
+struct InClone {
+    _lock: odx_git::RepoLock,
+    clone: std::path::PathBuf,
+    meta: BTreeMap<String, String>,
+    outcome: Result<PortOutcome, String>,
+}
+
+impl InClone {
+    /// The clone as a context.
+    fn here<'a>(&self, ctx: &Context<'a>) -> Context<'a> {
+        Context {
+            fs: ctx.fs,
+            env: ctx.env,
+            dir: self.clone.clone(),
+            config: None,
+        }
+    }
+}
+
+/// The suggestion's commits ported in a clone of the target repository
+/// under the cache (sharing the cache's objects), on `<to>-port-<n>`; with
+/// `fresh`, a branch of that name an earlier port left is replaced.
+fn port_in_clone(
     ctx: &Context<'_>,
-    global: &GlobalArgs,
     prepared: &Prepared,
     found: &Found,
     group: &Group,
     open_pr: bool,
-) -> Report {
+    fresh: bool,
+) -> Result<InClone, Report> {
     let name: String = repository_name(&found.target_url)
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -396,24 +417,20 @@ pub(crate) fn port_suggestion(
         .root()
         .join("ports")
         .join(format!("{name}.lock"));
-    let _lock = match odx_git::RepoLock::acquire(&lock, PORT_LOCK_TIMEOUT) {
-        Ok(lock) => lock,
-        Err(e) => return failed(format!("{}: {e}", lock.display())),
-    };
+    let lock = odx_git::RepoLock::acquire(&lock, PORT_LOCK_TIMEOUT)
+        .map_err(|e| failed(format!("{}: {e}", lock.display())))?;
     if !clone.join(".git").exists() {
         // Dissociated: the clone keeps its own objects, so collecting the
         // cache never takes any from under it.
-        let made = super::run_checked(
+        super::run_checked(
             &odx_core::Invocation::new("git")
                 .args(["clone", "--quiet", "--dissociate", "--reference"])
                 .arg(found.repo_dir.as_os_str())
                 .arg(&found.target_url)
                 .arg(clone.as_os_str()),
             "git clone",
-        );
-        if let Err(e) = made {
-            return failed(e);
-        }
+        )
+        .map_err(failed)?;
     }
     let here = Context {
         fs: ctx.fs,
@@ -435,8 +452,14 @@ pub(crate) fn port_suggestion(
         push_remote: None,
     };
     let commits: Vec<String> = group.commits.iter().rev().map(|c| c.sha.clone()).collect();
+    let branch = format!("{to}-port-{}-{key}", found.addon);
+    if fresh {
+        // What is left of an earlier port: off its branch, then without it.
+        let _ = output_of(&git(&here).args(["checkout", "--quiet", "--detach"]));
+        let _ = output_of(&git(&here).args(["branch", "--quiet", "-D", &branch]));
+    }
     let plan = PortPlan {
-        branch: format!("{to}-port-{}-{key}", found.addon),
+        branch,
         to: to.clone(),
         remote: "origin".to_owned(),
         commits,
@@ -475,11 +498,114 @@ pub(crate) fn port_suggestion(
             &identity("user.email", "unknown"),
         )
         .port(plan, &tools);
-    let where_ = format!("in {}:\n", clone.display());
-    match outcome {
-        Ok(PortOutcome::Done(ported)) => finished(&here, global, &ported, &meta, where_),
+    Ok(InClone {
+        _lock: lock,
+        clone,
+        meta,
+        outcome,
+    })
+}
+
+/// `odx dashboard act <id> --port`: the suggestion's commits ported in a
+/// clone of the target repository under the cache, then its pull request
+/// with `open_pr`.
+pub(crate) fn port_suggestion(
+    ctx: &Context<'_>,
+    global: &GlobalArgs,
+    prepared: &Prepared,
+    found: &Found,
+    group: &Group,
+    open_pr: bool,
+) -> Report {
+    let ported = match port_in_clone(ctx, prepared, found, group, open_pr, false) {
+        Ok(ported) => ported,
+        Err(report) => return report,
+    };
+    let where_ = format!("in {}:\n", ported.clone.display());
+    match &ported.outcome {
+        Ok(PortOutcome::Done(done)) => {
+            finished(&ported.here(ctx), global, done, &ported.meta, where_)
+        }
         Ok(PortOutcome::Stopped(message)) | Err(message) => failed(format!("{where_}{message}")),
     }
+}
+
+/// What a port the bot made became.
+#[derive(Debug)]
+pub(crate) enum BotPort {
+    /// Its draft pull request, opened; with what odoo-lint leaves to fix
+    /// by hand.
+    Opened(Pushed, usize),
+    /// Its branch, pushed to a fork: where, the page to open the pull
+    /// request from, and what odoo-lint leaves.
+    Pushed(String, String, usize),
+    /// It does not apply cleanly; the clone is left as it was.
+    Conflicts,
+}
+
+/// The port the bot makes of a suggestion: in a clone under the cache,
+/// replacing what an earlier one left, then pushed, and its draft pull
+/// request opened where the token may push, or from a fork with
+/// `from_fork`. A port that stops is aborted.
+pub(crate) fn bot_port(
+    ctx: &Context<'_>,
+    prepared: &Prepared,
+    found: &Found,
+    group: &Group,
+    from_fork: bool,
+) -> Result<BotPort, Report> {
+    port_in_clone(ctx, prepared, found, group, true, true).and_then(|ported| {
+        let here = ported.here(ctx);
+        let InClone {
+            _lock,
+            clone,
+            meta,
+            outcome,
+        } = ported;
+        outcome.map_err(failed).and_then(|outcome| match outcome {
+            PortOutcome::Done(done) => publish_port(&here, &meta, &done, found, from_fork),
+            PortOutcome::Stopped(_) => Worktree::new(&OsRunner, &clone)
+                .port_abort()
+                .map(|_| BotPort::Conflicts)
+                .map_err(failed),
+        })
+    })
+}
+
+/// The branch of a finished port pushed, and its draft opened as
+/// [`publish`] decides.
+fn publish_port(
+    here: &Context<'_>,
+    meta: &BTreeMap<String, String>,
+    done: &Ported,
+    found: &Found,
+    from_fork: bool,
+) -> Result<BotPort, Report> {
+    let field = |key: &str| meta.get(key).cloned().unwrap_or_default();
+    let elsewhere = failed(format!("{}: not on a forge", found.target_url));
+    forge_repo(here, "origin")
+        .ok_or(elsewhere)
+        .and_then(|upstream| {
+            let mut body = field("intro");
+            findings_list(&mut body, &done.findings);
+            let _ = write!(body, "\n<!-- odx:{} -->\n", field("marker"));
+            let left = done.findings.len();
+            let proposed = Proposed {
+                branch: &done.branch,
+                base: &found.target,
+                remote: "origin",
+                upstream: &upstream,
+                push_remote: None,
+                draft: true,
+                replace: true,
+                title: field("title"),
+                body,
+            };
+            publish(here, &proposed, from_fork).map(|published| match published {
+                Published::Opened(pushed) => BotPort::Opened(pushed, left),
+                Published::Pushed { to, compare } => BotPort::Pushed(to, compare, left),
+            })
+        })
 }
 
 /// The plan for `odx port pr`.

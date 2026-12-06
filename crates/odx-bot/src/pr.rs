@@ -73,7 +73,7 @@ impl Kind {
     }
 
     /// The kind of pull request a ticked dashboard box asks for; `None`
-    /// for porting upstream, which the bot never does.
+    /// for a port, which goes to the upstream repository, not the project.
     #[must_use]
     pub const fn of_action(action: Action) -> Option<Self> {
         match action {
@@ -101,7 +101,7 @@ pub struct Marker {
 
 impl Marker {
     /// The marker for the pull request a ticked box asks for, keyed by
-    /// the entry; `None` for porting upstream.
+    /// the entry; `None` for a port.
     #[must_use]
     pub fn of_entry(action: Action, id: &str) -> Option<Self> {
         Kind::of_action(action).map(|kind| Self {

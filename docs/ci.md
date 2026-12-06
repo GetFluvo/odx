@@ -135,3 +135,10 @@ person's. Pushing to the mirror uses its own credential (a separate secret,
 `ODX_TOKEN_<HOST>`), write-only on the vault. odx reads tokens from the
 environment and never prints them.
 
+Ports ticked on the dashboard need more: a token for the upstream's host
+(`ODX_TOKEN_<HOST>`) that may push to its own fork (the bot creates the fork
+when it is missing, and pushes there over HTTPS with git's credentials,
+such as `gh auth setup-git`), or to the private repository the port is
+for; with `port_upstream_pr`, also allowed to open pull requests upstream.
+Without it a ticked port fails and stays ticked.
+
