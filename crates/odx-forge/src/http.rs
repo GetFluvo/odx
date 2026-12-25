@@ -96,6 +96,10 @@ impl ReqwestHttp {
         PROVIDER.get_or_init(|| {
             // Fails only when another provider was installed first, which
             // serves just as well.
+            #[expect(
+                deprecated,
+                reason = "ring lacks post-quantum key exchange; aws-lc-rs would add a C/CMake build to every target"
+            )]
             let _ = rustls::crypto::ring::default_provider().install_default();
         });
         reqwest::blocking::Client::builder()
